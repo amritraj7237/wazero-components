@@ -123,8 +123,7 @@ func (s *Signature) LiftResult(a *Adapter, raw []uint64) (any, error) {
 
 // LiftParams reads a lowered import's parameters and its optional return area.
 func (s *Signature) LiftParams(a *Adapter, raw []uint64) ([]any, uint32, error) {
-	params, _ := s.CoreTypes(true)
-	if len(params) != len(raw) {
+	if len(s.lower.params) != len(raw) {
 		return nil, 0, fmt.Errorf("unexpected lowered core argument count")
 	}
 	var ret uint32

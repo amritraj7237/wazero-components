@@ -8,11 +8,13 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/amritraj7237/wazero-components/internal/value"
 	"github.com/amritraj7237/wazero-components/types"
 )
 
 type Memory interface {
 	Read(offset, count uint32) ([]byte, bool)
+	// Write copies value into guest memory.
 	Write(offset uint32, value []byte) bool
 }
 
@@ -38,6 +40,7 @@ type Adapter struct {
 	Encoding  Encoding
 	Resources ResourceAdapter
 	work      uint64
+	scratch   [8]byte
 }
 
 func (a *Adapter) charge(size uint64) error {
@@ -213,7 +216,7 @@ func (s *shape) lowerList(ctx context.Context, a *Adapter, value any) (uint32, u
 		return ptr, uint32(n), a.write(ptr, b)
 	}
 	for i := 0; i < n; i++ {
-		if err := child.store(ctx, a, ptr+uint32(i)*child.Size, r.Index(i).Interface()); err != nil {
+		if err := child.storeReflect(ctx, a, ptr+uint32(i)*child.Size, r.Index(i)); err != nil {
 			return 0, 0, fmt.Errorf("list item %d: %w", i, err)
 		}
 	}
@@ -255,11 +258,16 @@ func (s *shape) store(ctx context.Context, a *Adapter, ptr uint32, value any) er
 		if err != nil {
 			return err
 		}
-		var b [8]byte
-		binary.LittleEndian.PutUint32(b[:], ref)
-		binary.LittleEndian.PutUint32(b[4:], count)
-		return a.write(ptr, b[:])
+		binary.LittleEndian.PutUint32(a.scratch[:], ref)
+		binary.LittleEndian.PutUint32(a.scratch[4:], count)
+		return a.write(ptr, a.scratch[:])
 	case types.Tuple, types.RecordKind:
+		if record, ok := value.(types.Record); s.typ.Kind == types.RecordKind && ok {
+			return s.storeRecord(ctx, a, ptr, record)
+		}
+		if r := reflect.ValueOf(value); s.typ.Kind == types.RecordKind && r.Kind() == reflect.Struct {
+			return s.storeStruct(ctx, a, ptr, r)
+		}
 		items, err := s.members(value)
 		if err != nil {
 			return err
@@ -291,6 +299,78 @@ func (s *shape) store(ctx context.Context, a *Adapter, ptr uint32, value any) er
 	}
 }
 
+func (s *shape) storeRecord(ctx context.Context, a *Adapter, ptr uint32, record types.Record) error {
+	if len(record) != len(s.children) {
+		return fmt.Errorf("expected %d record fields, got %d", len(s.children), len(record))
+	}
+	for i, child := range s.children {
+		name := s.names[i]
+		v, ok := record[name]
+		if !ok {
+			return fmt.Errorf("record field %q is missing", name)
+		}
+		if err := child.store(ctx, a, ptr+s.offsets[i], v); err != nil {
+			return fmt.Errorf("field %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (s *shape) storeStruct(ctx context.Context, a *Adapter, ptr uint32, input reflect.Value) error {
+	if input.NumField() != len(s.children) {
+		return fmt.Errorf("expected %d record fields, got %d", len(s.children), input.NumField())
+	}
+	for i, child := range s.children {
+		field := input.Field(i)
+		if !field.CanInterface() {
+			return fmt.Errorf("record field %d is unexported", i)
+		}
+		if err := child.storeReflect(ctx, a, ptr+s.offsets[i], field); err != nil {
+			return fmt.Errorf("field %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+var boolType = reflect.TypeOf(false)
+
+func (s *shape) storeReflect(ctx context.Context, a *Adapter, ptr uint32, input reflect.Value) error {
+	switch s.typ.Kind {
+	case types.RecordKind:
+		if input.Kind() == reflect.Struct {
+			if _, err := a.read(ptr, s.Size, s.Align); err != nil {
+				return err
+			}
+			return s.storeStruct(ctx, a, ptr, input)
+		}
+	case types.S8, types.S16, types.S32, types.S64, types.U8, types.U16, types.U32, types.U64:
+		// Integer reflect values can be read without boxing a struct field.
+		if k := input.Kind(); k >= reflect.Int && k <= reflect.Uint64 {
+			signed := (types.S8-s.typ.Kind)%2 == 0
+			bits, err := value.IntegerValue(input, int(s.Size)*8, signed)
+			if err != nil {
+				return err
+			}
+			if _, err := a.read(ptr, s.Size, s.Align); err != nil {
+				return err
+			}
+			return put(a, ptr, s.Size, bits)
+		}
+	case types.Bool:
+		if input.Type() == boolType {
+			if _, err := a.read(ptr, s.Size, s.Align); err != nil {
+				return err
+			}
+			var bits uint64
+			if input.Bool() {
+				bits = 1
+			}
+			return put(a, ptr, s.Size, bits)
+		}
+	}
+	return s.store(ctx, a, ptr, input.Interface())
+}
+
 func (s *shape) load(a *Adapter, ptr uint32) (any, error) {
 	data, err := a.read(ptr, s.Size, s.Align)
 	if err != nil {
@@ -299,7 +379,17 @@ func (s *shape) load(a *Adapter, ptr uint32) (any, error) {
 	switch s.typ.Kind {
 	case types.String, types.List:
 		return s.liftPair(a, binary.LittleEndian.Uint32(data), binary.LittleEndian.Uint32(data[4:]))
-	case types.Tuple, types.RecordKind:
+	case types.RecordKind:
+		record := make(types.Record, len(s.children))
+		for i, child := range s.children {
+			field, err := child.load(a, ptr+s.offsets[i])
+			if err != nil {
+				return nil, fmt.Errorf("field %q: %w", s.names[i], err)
+			}
+			record[s.names[i]] = field
+		}
+		return record, nil
+	case types.Tuple:
 		values := make([]any, len(s.children))
 		for i, child := range s.children {
 			values[i], err = child.load(a, ptr+s.offsets[i])
@@ -307,7 +397,7 @@ func (s *shape) load(a *Adapter, ptr uint32) (any, error) {
 				return nil, fmt.Errorf("field %d: %w", i, err)
 			}
 		}
-		return s.aggregate(values), nil
+		return values, nil
 	case types.VariantKind, types.Enum, types.Option, types.ResultKind:
 		id := get(data[:s.tagSize])
 		if id >= uint64(len(s.children)) {
@@ -327,15 +417,23 @@ func (s *shape) load(a *Adapter, ptr uint32) (any, error) {
 }
 
 func put(a *Adapter, ptr, size uint32, v uint64) error {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return a.write(ptr, b[:size])
+	binary.LittleEndian.PutUint64(a.scratch[:], v)
+	return a.write(ptr, a.scratch[:size])
 }
 
 func get(data []byte) uint64 {
-	var buffer [8]byte
-	copy(buffer[:], data)
-	return binary.LittleEndian.Uint64(buffer[:])
+	switch len(data) {
+	case 1:
+		return uint64(data[0])
+	case 2:
+		return uint64(binary.LittleEndian.Uint16(data))
+	case 4:
+		return uint64(binary.LittleEndian.Uint32(data))
+	case 8:
+		return binary.LittleEndian.Uint64(data)
+	default:
+		return 0
+	}
 }
 
 func (s *shape) lowerPair(ctx context.Context, a *Adapter, v any) (uint32, uint32, error) {

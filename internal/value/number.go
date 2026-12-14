@@ -17,7 +17,10 @@ func Integer(v any, bits int, signed bool) (uint64, error) {
 		}
 		return strconv.ParseUint(string(n), 10, bits)
 	}
-	r := reflect.ValueOf(v)
+	return IntegerValue(reflect.ValueOf(v), bits, signed)
+}
+
+func IntegerValue(r reflect.Value, bits int, signed bool) (uint64, error) {
 	switch r.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		i := r.Int()
@@ -31,7 +34,7 @@ func Integer(v any, bits int, signed bool) (uint64, error) {
 			return u, nil
 		}
 	}
-	return 0, fmt.Errorf("%v does not fit a %d-bit integer of the requested type", v, bits)
+	return 0, fmt.Errorf("%v does not fit a %d-bit integer of the requested type", r, bits)
 }
 
 func Float(v any, narrow bool) (float64, error) {

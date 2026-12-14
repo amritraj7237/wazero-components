@@ -61,3 +61,19 @@ Wasmtime CLI took about 36.2 ms per `add` invocation, including process
 startup, compilation with caching disabled, instantiation and one call.
 
 Run `go test ./host -run '^$' -bench . -benchtime 150ms` to repeat the timing.
+
+### Profiled 10,000-record round trip
+
+The before and after runs used the same Windows amd64 machine, Go 1.27.4
+and the wazero interpreter. The table gives the median of five benchmark
+samples per revision with `-benchtime 500ms -benchmem -cpuprofile`.
+
+| Revision | Time per call | Bytes per call | Allocations per call |
+| --- | ---: | ---: | ---: |
+| Before | 7.18 ms | 4,484,652 | 70,022 |
+| After | 4.34 ms | 3,524,718 | 20,023 |
+
+The CPU profile showed time in record loads, stores, memory reads and
+allocation. The hot path now reads typed Go fields directly, fills lifted
+record maps without an intermediate slice, and reuses a per-call scratch
+buffer. The ABI plan also stores the core signatures for both call directions.

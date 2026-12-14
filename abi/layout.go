@@ -3,6 +3,7 @@ package abi
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/amritraj7237/wazero-components/types"
 )
@@ -186,9 +187,12 @@ func join(a, b byte) byte {
 
 // Signature binds a resolved component function to its canonical layout.
 type Signature struct {
-	params *shape
-	result *shape
+	params      *shape
+	result      *shape
+	lift, lower coreSignature
 }
+
+type coreSignature struct{ params, results []byte }
 
 func Plan(ft types.Func) (*Signature, error) {
 	budget := newBudget()
@@ -200,12 +204,23 @@ func Plan(ft types.Func) (*Signature, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Signature{params: p, result: r}, nil
+	s := &Signature{params: p, result: r}
+	s.lift.params, s.lift.results = s.coreTypes(false)
+	s.lower.params, s.lower.results = s.coreTypes(true)
+	return s, nil
 }
 
 // CoreTypes returns the core parameter and result types. A lowered import
 // receives an extra return-area pointer when its result cannot fit flat.
 func (s *Signature) CoreTypes(lower bool) (params, results []byte) {
+	signature := s.lift
+	if lower {
+		signature = s.lower
+	}
+	return slices.Clone(signature.params), slices.Clone(signature.results)
+}
+
+func (s *Signature) coreTypes(lower bool) (params, results []byte) {
 	if len(s.params.Flat) > MaxFlatParams {
 		params = []byte{I32}
 	} else {
