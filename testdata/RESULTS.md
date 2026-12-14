@@ -24,7 +24,9 @@ The layout fixtures contain 194 shapes. To regenerate them, get
 `python scripts/layout_reference.py PATH_TO_CanonicalABI.md testdata/layout-reference.json`.
 The TinyGo fixture was compiled with TinyGo 0.45.0 from
 `examples/tinygo` and is tested by calling the real host import. The
-WASI fixture prints `Hello from WASI!` through the Go host.
+WASI fixtures print `Hello from WASI!` and pass environment variables
+through the Go host. A separate guest round-trips 96 randomly populated
+records that contain all supported non-resource value types.
 
 ## Benchmarks
 

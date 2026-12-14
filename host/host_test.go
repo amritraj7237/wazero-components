@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -155,6 +157,57 @@ func TestWASIHello(t *testing.T) {
 	}
 	if got := output.String(); got != "Hello from WASI!\n" {
 		t.Fatalf("WASI stdout = %q", got)
+	}
+}
+
+func TestWASIEnvironment(t *testing.T) {
+	env := [][2]string{{"LANG", "hi_IN.UTF-8"}, {"MESSAGE", "नमस्ते"}, {"EMPTY", ""}}
+	i := instantiate(t, "wasi-environment", host.WASI(host.WASIConfig{Environment: env}))
+	expected := []any{[]any{"LANG", "hi_IN.UTF-8"}, []any{"MESSAGE", "नमस्ते"}, []any{"EMPTY", ""}}
+	for range 2 {
+		if got := call(t, i, "environment"); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("environment = %#v, want %#v", got, expected)
+		}
+	}
+}
+
+func TestGuestValueRoundTrips(t *testing.T) {
+	i := instantiate(t, "values", nil)
+	r := rand.New(rand.NewPCG(15, 47))
+	texts := []string{"", "hi", "über", "नमस्ते 🏔️"}
+	for n := range 96 {
+		text := texts[n%len(texts)]
+		selected := types.Variant{Case: "small", Value: r.Float32()}
+		result := types.Variant{Case: "ok", Value: text}
+		flags := types.Flags{}
+		if n%2 != 0 {
+			selected = types.Variant{Case: "large", Value: r.Uint64()}
+			result = types.Variant{Case: "err", Value: r.Uint32()}
+			flags = types.Flags{"read", "sync"}
+		}
+		bytes := []byte{byte(r.Uint64()), byte(r.Uint64())}
+		rows := []any{
+			types.Record{"item": types.Variant{Case: "none"}},
+			types.Record{"item": types.Variant{Case: "some", Value: text}},
+		}
+		if n%3 == 0 {
+			rows, bytes = []any{}, []byte{}
+		}
+		input := types.Record{
+			"boolean": n%2 == 0, "s-eight": int8(r.Uint64()), "u-eight": uint8(r.Uint64()),
+			"s-sixteen": int16(r.Uint64()), "u-sixteen": uint16(r.Uint64()),
+			"s-thirty-two": int32(r.Uint32()), "u-thirty-two": r.Uint32(),
+			"s-sixty-four": int64(r.Uint64()), "u-sixty-four": r.Uint64(),
+			"f-thirty-two": r.Float32(), "f-sixty-four": r.Float64(),
+			"letter": '🏔', "text": text, "bytes": bytes, "rows": rows, "pair": []any{text, r.Uint32()},
+			"selected": selected, "state": []string{"ready", "done"}[n%2], "result": result, "permissions": flags,
+		}
+		if n == 0 {
+			input["s-sixty-four"], input["u-sixty-four"] = int64(-1<<63), uint64(1<<64-1)
+		}
+		if output := call(t, i, "identity", input); !reflect.DeepEqual(output, input) {
+			t.Fatalf("sample %d returned %#v, expected %#v", n, output, input)
+		}
 	}
 }
 

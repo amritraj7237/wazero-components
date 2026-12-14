@@ -15,8 +15,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: Install reference tools
@@ -58,7 +60,7 @@ jobs:
         run: go test ./binary -run '^$' -fuzz '^FuzzDecode$' -fuzztime 10s -parallel 2
       - name: Check out Component Model specification tests
         if: runner.os == 'Linux'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: WebAssembly/component-model
           ref: fcdecfa312c904f46546ab9bc68a686a5c4157f9
@@ -74,8 +76,10 @@ jobs:
   minimum-go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.23.x'
       - run: go test ./...
