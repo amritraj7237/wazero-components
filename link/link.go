@@ -51,7 +51,7 @@ type scope struct {
 }
 
 func newScope(e *engine, outer *scope) *scope {
-	return &scope{engine: e, outer: outer, index: make(map[uint16][]any), handles: handles{items: make(map[uint32]handle)}}
+	return &scope{engine: e, outer: outer, index: make(map[uint16][]any), handles: handles{items: make(map[uint32]*handle)}}
 }
 
 func (s *scope) add(sort uint16, value any) {

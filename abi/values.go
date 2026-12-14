@@ -1,48 +1,15 @@
 package abi
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
 	"slices"
-	"strconv"
 	"unicode/utf8"
 
+	"github.com/amritraj7237/wazero-components/internal/value"
 	"github.com/amritraj7237/wazero-components/types"
 )
-
-func numberBits(v any, bits int, signed bool) (uint64, error) {
-	if n, ok := v.(json.Number); ok {
-		if signed {
-			parsed, err := strconv.ParseInt(string(n), 10, bits)
-			return uint64(parsed), err
-		}
-		return strconv.ParseUint(string(n), 10, bits)
-	}
-	r := reflect.ValueOf(v)
-	switch r.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		if signed {
-			i := r.Int()
-			if bits == 64 || (i >= -(int64(1)<<(bits-1)) && i < int64(1)<<(bits-1)) {
-				return uint64(i), nil
-			}
-		} else if i := r.Int(); i >= 0 && (bits == 64 || uint64(i) < uint64(1)<<bits) {
-			return uint64(i), nil
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		u := r.Uint()
-		if signed {
-			if u < uint64(1)<<(bits-1) {
-				return u, nil
-			}
-		} else if bits == 64 || u < uint64(1)<<bits {
-			return u, nil
-		}
-	}
-	return 0, fmt.Errorf("%v does not fit a %d-bit integer of the requested type", v, bits)
-}
 
 func (s *shape) scalar(v any, a *Adapter) (uint64, error) {
 	switch s.typ.Kind {
@@ -54,56 +21,31 @@ func (s *shape) scalar(v any, a *Adapter) (uint64, error) {
 			return 0, nil
 		}
 	case types.S8, types.S16, types.S32, types.S64:
-		n, err := numberBits(v, int(s.Size)*8, true)
+		n, err := value.Integer(v, int(s.Size)*8, true)
 		if s.Size <= 4 {
 			n = uint64(uint32(n))
 		}
 		return n, err
 	case types.U8, types.U16, types.U32, types.U64:
-		return numberBits(v, int(s.Size)*8, false)
+		return value.Integer(v, int(s.Size)*8, false)
 	case types.F32, types.F64:
-		var f float64
-		switch n := v.(type) {
-		case float32:
-			f = float64(n)
-		case float64:
-			f = n
-		case json.Number:
-			parsed, err := n.Float64()
-			if err != nil {
-				return 0, err
-			}
-			f = parsed
-		default:
-			return 0, fmt.Errorf("expected float, got %T", v)
+		f, err := value.Float(v, s.typ.Kind == types.F32)
+		if err != nil {
+			return 0, err
 		}
 		if s.typ.Kind == types.F32 {
 			if math.IsNaN(f) {
 				return 0x7fc00000, nil
 			}
-			n := float32(f)
-			if math.IsInf(float64(n), 0) && !math.IsInf(f, 0) {
-				return 0, fmt.Errorf("f32 overflow")
-			}
-			return uint64(math.Float32bits(n)), nil
+			return uint64(math.Float32bits(float32(f))), nil
 		}
 		if math.IsNaN(f) {
 			return 0x7ff8000000000000, nil
 		}
 		return math.Float64bits(f), nil
 	case types.Char:
-		switch c := v.(type) {
-		case rune:
-			if utf8.ValidRune(c) {
-				return uint64(c), nil
-			}
-		case string:
-			r, size := utf8.DecodeRuneInString(c)
-			if utf8.ValidString(c) && size > 0 && size == len(c) {
-				return uint64(r), nil
-			}
-		}
-		return 0, fmt.Errorf("invalid Unicode scalar %v", v)
+		r, err := value.Rune(v)
+		return uint64(r), err
 	case types.FlagsKind:
 		r := reflect.ValueOf(v)
 		if r.Kind() != reflect.Slice && r.Kind() != reflect.Array {
@@ -235,28 +177,7 @@ func (s *shape) aggregate(items []any) any {
 }
 
 func (s *shape) variant(v any) (int, any, error) {
-	var tagged types.Variant
-	switch val := v.(type) {
-	case types.Variant:
-		tagged = val
-	case interface{ Variant() types.Variant }:
-		tagged = val.Variant()
-	case string:
-		tagged.Case = val
-	case map[string]any:
-		tagged.Case, _ = val["case"].(string)
-		tagged.Value = val["value"]
-	default:
-		if s.typ.Kind == types.Option {
-			r := reflect.ValueOf(v)
-			switch {
-			case !r.IsValid() || (r.Kind() == reflect.Pointer && r.IsNil()):
-				tagged.Case = "none"
-			case r.Kind() == reflect.Pointer:
-				tagged = types.Variant{Case: "some", Value: r.Elem().Interface()}
-			}
-		}
-	}
+	tagged := types.AsVariant(v, s.typ.Kind == types.Option)
 	index := slices.Index(s.names, tagged.Case)
 	if index < 0 {
 		return 0, nil, fmt.Errorf("unknown variant case %q", tagged.Case)

@@ -87,15 +87,16 @@ func (q *resourceState) destroy(ctx context.Context, host bool) error {
 type handle struct {
 	state  *resourceState
 	borrow bool
+	lends  int
 }
 
 type handles struct {
 	next  uint32
-	items map[uint32]handle
+	items map[uint32]*handle
 	free  []uint32
 }
 
-func (h *handles) add(v handle) (uint32, error) {
+func (h *handles) add(v *handle) (uint32, error) {
 	if len(h.free) > 0 {
 		i := h.free[len(h.free)-1]
 		h.free = h.free[:len(h.free)-1]
@@ -149,7 +150,8 @@ func (a *transfers) Lower(typ *types.Type, value any) (uint32, error) {
 		return 0, fmt.Errorf("cannot transfer a borrowed resource")
 	}
 	h := &a.scope.handles
-	id, err := h.add(handle{state: q, borrow: typ.Kind == types.Borrow})
+	item := &handle{state: q, borrow: typ.Kind == types.Borrow}
+	id, err := h.add(item)
 	if err != nil {
 		return 0, err
 	}
@@ -160,7 +162,7 @@ func (a *transfers) Lower(typ *types.Type, value any) (uint32, error) {
 		a.cleanup = append(a.cleanup, func() {
 			q.mu.Lock()
 			defer q.mu.Unlock()
-			if item, present := h.items[id]; present && item.state == q && item.borrow {
+			if h.items[id] == item {
 				h.remove(id)
 				q.lends--
 			}
@@ -193,10 +195,12 @@ func (a *transfers) Lift(typ *types.Type, id uint32) (any, error) {
 		h.remove(id)
 	} else {
 		q.lends++
+		entry.lends++
 		a.cleanup = append(a.cleanup, func() {
 			q.mu.Lock()
 			defer q.mu.Unlock()
 			result.moved = true
+			entry.lends--
 			q.lends--
 		})
 	}
@@ -222,7 +226,7 @@ func (s *scope) resourceBuiltin(ctx context.Context, c b.Canon) error {
 		}
 		id := uint32(args[0])
 		if c.Opcode == 2 {
-			handleID, err := h.add(handle{state: &resourceState{typ: rt, rep: id}})
+			handleID, err := h.add(&handle{state: &resourceState{typ: rt, rep: id}})
 			return []uint64{uint64(handleID)}, err
 		}
 		v, ok := h.items[id]
@@ -236,7 +240,7 @@ func (s *scope) resourceBuiltin(ctx context.Context, c b.Canon) error {
 			q.mu.Unlock()
 			return []uint64{uint64(rep)}, nil
 		}
-		if !v.borrow && q.lends != 0 {
+		if v.lends != 0 || (!v.borrow && q.lends != 0) {
 			q.mu.Unlock()
 			return nil, fmt.Errorf("cannot drop a resource while it is lent")
 		}

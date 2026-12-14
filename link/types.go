@@ -115,38 +115,5 @@ func (s *scope) externalType(t b.External) (any, error) {
 }
 
 func equalFunc(a, b *funcType) bool {
-	if a == b {
-		return true
-	}
-	if len(a.typ.Params) != len(b.typ.Params) {
-		return false
-	}
-	visited := make(map[[2]*types.Type]bool)
-	for i := range a.typ.Params {
-		if a.typ.Params[i].Name != b.typ.Params[i].Name ||
-			!equalType(a.typ.Params[i].Type, b.typ.Params[i].Type, visited) {
-			return false
-		}
-	}
-	return equalType(a.typ.Result, b.typ.Result, visited)
-}
-
-func equalType(a, b *types.Type, visited map[[2]*types.Type]bool) bool {
-	if a == b {
-		return true
-	}
-	if a == nil || b == nil || a.Kind != b.Kind || a.Resource != b.Resource || len(a.Fields) != len(b.Fields) {
-		return false
-	}
-	key := [2]*types.Type{a, b}
-	if visited[key] {
-		return true
-	}
-	visited[key] = true
-	for i := range a.Fields {
-		if a.Fields[i].Name != b.Fields[i].Name || !equalType(a.Fields[i].Type, b.Fields[i].Type, visited) {
-			return false
-		}
-	}
-	return true
+	return a == b || (a != nil && b != nil && a.typ.Equal(b.typ))
 }
