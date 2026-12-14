@@ -1,0 +1,5 @@
+/dist/
+/wcrun
+/wcrun.exe
+/coverage.out
+__pycache__/

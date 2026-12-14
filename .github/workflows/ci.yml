@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install reference tools
+        shell: pwsh
+        run: ./scripts/install-test-tools.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'wcrun-tools')
+      - name: Verify WAT fixtures
+        shell: pwsh
+        run: |
+          ./scripts/build-fixtures.ps1
+          git diff --exit-code -- testdata
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Run race detector
+        if: runner.os != 'Windows'
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race ./...
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Run Windows race detector
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          CGO_ENABLED: '1'
+          CC: gcc
+        run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+      - name: Fuzz decoder
+        if: runner.os == 'Linux'
+        run: go test ./binary -run '^$' -fuzz '^FuzzDecode$' -fuzztime 10s -parallel 2
+      - name: Check out Component Model specification tests
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          repository: WebAssembly/component-model
+          ref: fcdecfa312c904f46546ab9bc68a686a5c4157f9
+          path: upstream-spec
+          persist-credentials: false
+      - name: Run supported spec tests
+        if: runner.os == 'Linux'
+        env:
+          WCRUN_SPEC_TEST: ${{ github.workspace }}/upstream-spec/test
+          WCRUN_SPEC_STRICT: '1'
+        run: go test -v ./host -run TestSpecCorpus
+
+  minimum-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - run: go test ./...
