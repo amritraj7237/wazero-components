@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/amritraj7237/wazero-components/types"
 )
@@ -17,6 +18,7 @@ type WASIConfig struct {
 	Stderr      io.Writer
 	Environment [][2]string
 	Args        []string
+	Preopens    []Preopen
 }
 
 type streamState struct {
@@ -24,8 +26,7 @@ type streamState struct {
 	mutex  *sync.Mutex
 }
 
-// WASI creates imports for the wasi:cli/environment, stdout and stderr
-// interfaces and the synchronous output methods of wasi:io/streams.
+// WASI creates synchronous Preview 2 imports for the configured capabilities.
 func WASI(config WASIConfig) Imports {
 	out, errOut := config.Stdout, config.Stderr
 	if out == nil {
@@ -38,6 +39,8 @@ func WASI(config WASIConfig) Imports {
 	entries := make(Imports)
 	environment := append([][2]string(nil), config.Environment...)
 	args := append([]string{}, config.Args...)
+	preopens := append([]Preopen(nil), config.Preopens...)
+	clockOrigin := time.Now()
 	for minor := 0; minor <= 12; minor++ {
 		version := "@0.2." + strconv.Itoa(minor) + "#"
 		entries["wasi:cli/stdout"+version+"get-stdout"] = streamConstructor(out, lock)
@@ -55,6 +58,9 @@ func WASI(config WASIConfig) Imports {
 		for _, name := range []string{"write", "blocking-write-and-flush", "flush", "blocking-flush", "check-write", "write-zeroes", "blocking-write-zeroes-and-flush"} {
 			entries[prefix+name] = streamMethod(name)
 		}
+		addClockImports(entries, version, clockOrigin)
+		addRandomImports(entries, version)
+		addFilesystemImports(entries, version, preopens)
 	}
 	return entries
 }

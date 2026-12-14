@@ -69,7 +69,7 @@ func greetBob(data []byte) (string, error) {
 | Canonical ABI | Synchronous memory32, UTF-8, UTF-16, compact Latin-1/UTF-16, flat and indirect calls, realloc and post-return |
 | Linking | Multiple core instances, nested components, core and component aliases, and host functions and interfaces |
 | Resources | Owned and borrowed handles, nominal type checks, guest resource creation, representation access, drop and destructors |
-| WASI Preview 2 | The command entry point, explicit args and environment, standard output and error, and synchronous output writes |
+| WASI Preview 2 | Command entry point, args and environment, stdout and stderr, clocks and timer polling, random bytes and integers, and read-only filesystem preopens |
 
 Go calls lift lists to `[]any`, byte lists to `[]byte`, tuples to `[]any`,
 records to `types.Record`, enums to strings and tagged values to `types.Variant`.
@@ -78,15 +78,33 @@ A nil pointer represents an empty option. A pointer to a value represents a
 present option. Resource owners should call `Close(ctx)` on handles they
 retain or transfer them into an owned parameter.
 
-The supported profile uses one 32-bit memory per core module. Async operations,
-streams and futures in the component ABI, multi-memory, memory64, proposals
-such as map types, and arbitrary WASI interfaces are outside this profile.
 `host.Load` checks supported static rules for type and index spaces, names,
 canonical options, and resource types before instantiation. Trusted callers
 can use `host.LoadWithOptions(data, host.LoadOptions{SkipValidation: true})`.
 Use `wasm-tools validate` to check the wider specification during fixture
 preparation. Instance calls serialize guest execution. Use the
 provided context in host callbacks and set deadlines for untrusted workloads.
+
+### Limitations
+
+- **Multi-memory.** Wazero 1.9 rejects core modules with more than one
+  memory. A component can still use memory from different core instances,
+  each of which may export one memory. [Wazero memory section decoder](https://github.com/tetratelabs/wazero/blob/v1.9.0/internal/wasm/binary/section.go#L111-L119)
+- **Memory64.** The wazero decoder accepts memory32 limits and its
+  host memory API takes 32-bit addresses. Memory64 needs executable i64
+  memory operations and a 64-bit host memory API. [Wazero memory64 tracking](https://github.com/wazero/wazero/issues/2452)
+- **Component async ABI.** Wazero 1.9 exposes synchronous calls and offers
+  no core stack-suspension or continuation API. The pinned stackful ABI
+  needs that support. Callback-based tasks also need a component scheduler
+  with task, stream, future and waitable-set lifecycles. The runtime
+  currently executes the synchronous ABI, including synchronous WASI timer
+  polling. [Pinned concurrency design](https://github.com/WebAssembly/component-model/blob/fcdecfa312c904f46546ab9bc68a686a5c4157f9/design/mvp/Concurrency.md)
+- **Filesystem scope.** A caller supplies each preopen as an `fs.FS` with a
+  guest path. The supported descriptor operations are relative open, read,
+  type and flags. Use a trusted filesystem implementation with a stable
+  rooted view. The host exposes no preopens by default.
+- **Other proposals.** Maps, unions, fixed-length lists, core exception
+  tags and additional WASI interfaces remain outside the supported profile.
 
 ## Build and test
 
@@ -104,10 +122,9 @@ go test ./host -run '^$' -bench . -benchtime 100ms
 ```
 
 With PowerShell, run `./scripts/build-fixtures.ps1` to rebuild and validate
-the WAT fixtures. Add `-TinyGo` to regenerate the real Go guest using TinyGo
-0.45, Binaryen, and `wit-bindgen-go` 0.7. Its WIT world imports a host
-function and exports one function that calls it. The script builds the core
-guest, embeds the WIT metadata and creates the component.
+the WAT fixtures. Add `-TinyGo` to regenerate both Go guests using TinyGo
+0.45, Binaryen, and `wit-bindgen-go` 0.7. The script builds the core guests,
+embeds the WIT metadata and creates the components.
 
 The suite checks normalized structure for 20 components against
 `wasm-tools print` and 194 memory layouts against the Canonical ABI Python

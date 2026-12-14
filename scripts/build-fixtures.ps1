@@ -12,20 +12,20 @@ foreach ($source in Get-ChildItem -LiteralPath $fixtures -Filter '*.wat' -File) 
     if ($LASTEXITCODE) { throw "Invalid fixture $output" }
 }
 
-if ($TinyGo) {
-    $guest = Join-Path $root 'examples/tinygo'
+function Build-TinyGoFixture($example, $world, $fixture) {
+    $guest = Join-Path $root "examples/$example"
     $temp = Join-Path ([IO.Path]::GetTempPath()) ('wcrun-guest-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $temp | Out-Null
     $core = Join-Path $temp 'guest-core.wasm'
     $tagged = Join-Path $temp 'guest-tagged.wasm'
-    $output = Join-Path $fixtures 'tinygo-guest.wasm'
+    $output = Join-Path $fixtures $fixture
     Push-Location -LiteralPath $guest
     try {
-        wit-bindgen-go generate --world guest --package-root github.com/amritraj7237/wazero-components/examples/tinygo/bindings --out bindings wit
+        wit-bindgen-go generate --world $world --package-root "github.com/amritraj7237/wazero-components/examples/$example/bindings" --out bindings wit
         if ($LASTEXITCODE) { throw 'WIT binding generation failed' }
         tinygo build -target wasm-unknown -panic trap -no-debug -o $core .
         if ($LASTEXITCODE) { throw 'TinyGo build failed' }
-        wasm-tools component embed wit $core --world guest -o $tagged
+        wasm-tools component embed wit $core --world $world -o $tagged
         if ($LASTEXITCODE) { throw 'WIT embedding failed' }
         wasm-tools component new $tagged -o $output
         if ($LASTEXITCODE) { throw 'Component generation failed' }
@@ -38,4 +38,9 @@ if ($TinyGo) {
         }
         Remove-Item -LiteralPath $temp
     }
+}
+
+if ($TinyGo) {
+    Build-TinyGoFixture 'tinygo' 'guest' 'tinygo-guest.wasm'
+    Build-TinyGoFixture 'tinygo-wasi' 'capabilities' 'wasi-capabilities.wasm'
 }

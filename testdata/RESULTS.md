@@ -40,6 +40,9 @@ The TinyGo fixture was compiled with TinyGo 0.45.0 from
 WASI fixtures print `Hello from WASI!` and pass environment variables
 through the Go host. A separate guest round-trips 96 randomly populated
 records that contain all supported non-resource value types.
+The capability guest in `examples/tinygo-wasi` exercises wall and
+monotonic clocks, timer polling, random values, and a read-only filesystem
+mount that rejects writes and paths outside the mount.
 
 ## Benchmarks
 
