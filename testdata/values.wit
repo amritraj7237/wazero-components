@@ -1,0 +1,31 @@
+package examples:values;
+
+world values {
+  record row { item: option<string> }
+  variant choice { small(f32), large(u64) }
+  enum state { ready, done }
+  flags permissions { read, write, sync }
+  record sample {
+    boolean: bool,
+    s-eight: s8,
+    u-eight: u8,
+    s-sixteen: s16,
+    u-sixteen: u16,
+    s-thirty-two: s32,
+    u-thirty-two: u32,
+    s-sixty-four: s64,
+    u-sixty-four: u64,
+    f-thirty-two: f32,
+    f-sixty-four: f64,
+    letter: char,
+    text: string,
+    bytes: list<u8>,
+    rows: list<row>,
+    pair: tuple<string, u32>,
+    selected: choice,
+    state: state,
+    %result: result<string, u32>,
+    permissions: permissions,
+  }
+  export identity: func(sample: sample) -> sample;
+}

@@ -1,0 +1,6 @@
+package example:bridge;
+
+world guest {
+  import double: func(value: u32) -> u32;
+  export run: func(value: u32) -> u32;
+}

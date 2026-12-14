@@ -1,0 +1,14 @@
+package examples:resources;
+
+interface counters {
+  resource counter {
+    constructor(value: u32);
+    read: func() -> u32;
+  }
+  dispose: func(value: own<counter>);
+  drops: func() -> u32;
+}
+
+world resources {
+  export counters;
+}

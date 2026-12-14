@@ -1,0 +1,10 @@
+package examples:interfaces@1.0.0;
+
+interface greeter {
+  greet: func(name: string) -> string;
+}
+
+world application {
+  import calls: interface { double: func(value: u32) -> u32; }
+  export greeter;
+}

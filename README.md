@@ -36,6 +36,31 @@ and results as objects such as `{"case":"some","value":"hello"}`. The default
 invocation runs an exported `wasi:cli/run` interface with explicit stdout and
 stderr capabilities.
 
+### Typed WIT wrappers
+
+Run `go run ./cmd/witgen -package greet -o bindings.go testdata/greet.wit` to
+emit a typed client. The command also accepts the JSON from
+`wasm-tools component wit -j`. For a world with imports, register a Go
+implementation on a `host.Imports` map before instantiation.
+
+```go
+import (
+    "context"
+    "github.com/amritraj7237/wazero-components/host"
+    "github.com/amritraj7237/wazero-components/testdata/wrappers/greet"
+)
+func greetBob(data []byte) (string, error) {
+    ctx := context.Background()
+    component, err := host.Load(data)
+    if err != nil { return "", err }
+    instance, err := component.Instantiate(ctx, nil)
+    if err != nil { return "", err }
+    defer instance.Close(ctx)
+    client := greet.NewGreeting(instance)
+    return client.Greet(ctx, "bob")
+}
+```
+
 ## Supported scope
 
 | Area | Support |
@@ -109,5 +134,7 @@ the benchmark comparisons.
 | `link` | Index spaces, canonical definitions, resource tables and core instantiation |
 | `host` | Public Go API and WASI host integrations |
 | `cmd/wcrun` | Command-line inspection and invocation |
+| `witgen` | Typed clients and host import registrations from WIT |
+| `cmd/witgen` | Command-line wrapper generation |
 
 Licensed under [Apache-2.0](LICENSE).
