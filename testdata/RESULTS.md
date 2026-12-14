@@ -7,18 +7,30 @@ was pinned at `fcdecfa312c904f46546ab9bc68a686a5c4157f9`.
 
 | Upstream directory | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
-| binary | 93 | 0 | 3 |
-| values | 51 | 0 | 84 |
+| binary | 95 | 0 | 1 |
+| values | 87 | 0 | 48 |
 | resources | 17 | 0 | 0 |
 | linking | 183 | 0 | 24 |
 | validation | 255 | 0 | 175 |
-| **Total** | **599** | **0** | **286** |
+| **Total** | **637** | **0** | **248** |
 
 Each malformed or invalid case counted as a pass was also rejected by
-`wasm-tools validate`. The runner reports skips for
-unsupported proposals, complex script values, external registration,
-and invalid cases it cannot classify. These totals describe the exercised
-subset of the upstream corpus.
+`wasm-tools validate`. The runner logs the reason, file and line for each
+skipped assertion.
+
+| Skip category | Count | Reason |
+| --- | ---: | --- |
+| Async canonical ABI | 41 | The sync profile does not execute async intrinsics, stream and future types, or task callbacks. The sole binary skip is the gated `stream<char>` case. |
+| Maps and unions | 18 | Some scripts use gated map or union value definitions, including the component that groups the concatenation cases. |
+| Core tags | 6 | Wazero 1.9 cannot compile exception tag sections. |
+| Multiple memories | 18 | Wazero 1.9 does not support multiple memories in a core module. |
+| Memory64 | 2 | Wazero 1.9 rejects 64-bit core memory limits. |
+| Extended core validation | 1 | The core module uses instructions outside wazero 1.9's enabled instruction set. |
+| External-name attributes | 21 | The decoder does not read attributed external names such as `implements` and `external-id`. |
+| Version suffix attributes | 33 | The decoder does not read the proposal's `version-suffix` name encoding. |
+| Fixed-length lists | 7 | The list layout is defined for pointer-and-length lists. |
+| Text-only malformed inputs | 5 | These have no component binary for the binary decoder to check. |
+| Other validation rules | 96 | These assertions exercise rules still outside the checker, including full core module subtyping, annotation and visibility rules, and some cross-import resource constraints. |
 
 The layout fixtures contain 194 shapes. To regenerate them, get
 `design/mvp/CanonicalABI.md` from the pinned revision and run

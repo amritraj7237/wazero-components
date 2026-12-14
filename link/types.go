@@ -117,3 +117,20 @@ func (s *scope) externalType(t b.External) (any, error) {
 func equalFunc(a, b *funcType) bool {
 	return a == b || (a != nil && b != nil && a.typ.Equal(b.typ))
 }
+
+func equivalentType(a, b any) bool {
+	switch expected := a.(type) {
+	case *types.Type:
+		actual, ok := b.(*types.Type)
+		return ok && expected.Equal(actual)
+	case *resourceType:
+		actual, ok := b.(*resourceType)
+		return ok && expected == actual
+	case *funcType:
+		actual, ok := b.(*funcType)
+		return ok && equalFunc(expected, actual)
+	default:
+		_, ok := b.(shapeType)
+		return ok
+	}
+}

@@ -1,6 +1,7 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	componentbinary "github.com/amritraj7237/wazero-components/binary"
 	"github.com/amritraj7237/wazero-components/host"
+	"github.com/amritraj7237/wazero-components/types"
 )
 
 type specCommand struct {
@@ -27,6 +30,7 @@ type specCommand struct {
 	Filename string
 	Module   string
 	Instance string
+	As       string
 	Text     string
 	Action   struct {
 		Type   string
@@ -43,7 +47,73 @@ type specValue struct {
 }
 
 func specValueOf(v specValue) (any, bool) {
-	if v.Type == "bool" {
+	switch v.Type {
+	case "list", "tuple":
+		var members []specValue
+		if err := json.Unmarshal(v.Value, &members); err != nil {
+			return nil, false
+		}
+		items := make([]any, len(members))
+		for i, member := range members {
+			value, ok := specValueOf(member)
+			if !ok {
+				return nil, false
+			}
+			items[i] = value
+		}
+		return items, true
+	case "record":
+		var fields [][]json.RawMessage
+		if err := json.Unmarshal(v.Value, &fields); err != nil {
+			return nil, false
+		}
+		result := make(types.Record, len(fields))
+		for _, f := range fields {
+			var name string
+			var member specValue
+			if len(f) != 2 || json.Unmarshal(f[0], &name) != nil || json.Unmarshal(f[1], &member) != nil {
+				return nil, false
+			}
+			value, ok := specValueOf(member)
+			if !ok {
+				return nil, false
+			}
+			result[name] = value
+		}
+		return result, true
+	case "flags":
+		var flags types.Flags
+		err := json.Unmarshal(v.Value, &flags)
+		return flags, err == nil
+	case "option":
+		if bytes.Equal(v.Value, []byte("null")) {
+			return types.Variant{Case: "none"}, true
+		}
+		return specTagged("some", v.Value)
+	case "result":
+		var cases map[string]json.RawMessage
+		if err := json.Unmarshal(v.Value, &cases); err != nil || len(cases) != 1 {
+			return nil, false
+		}
+		for name, data := range cases {
+			switch strings.ToLower(name) {
+			case "ok":
+				return specTagged("ok", data)
+			case "err":
+				return specTagged("err", data)
+			}
+		}
+		return nil, false
+	case "variant":
+		var arm struct {
+			Case    string
+			Payload json.RawMessage
+		}
+		if err := json.Unmarshal(v.Value, &arm); err != nil || arm.Case == "" {
+			return nil, false
+		}
+		return specTagged(arm.Case, arm.Payload)
+	case "bool":
 		var flag bool
 		err := json.Unmarshal(v.Value, &flag)
 		return flag, err == nil
@@ -53,7 +123,7 @@ func specValueOf(v specValue) (any, bool) {
 		return nil, false
 	}
 	switch v.Type {
-	case "string":
+	case "string", "enum":
 		return literal, true
 	case "char":
 		r, _ := utf8.DecodeRuneInString(literal)
@@ -97,14 +167,32 @@ func specValueOf(v specValue) (any, bool) {
 			return int64(n), true
 		}
 	case "f32":
+		if strings.HasPrefix(literal, "nan:") {
+			return float32(math.NaN()), true
+		}
 		bits, err := strconv.ParseUint(literal, 10, 32)
 		return math.Float32frombits(uint32(bits)), err == nil
 	case "f64":
+		if strings.HasPrefix(literal, "nan:") {
+			return math.NaN(), true
+		}
 		bits, err := strconv.ParseUint(literal, 10, 64)
 		return math.Float64frombits(bits), err == nil
 	default:
 		return nil, false
 	}
+}
+
+func specTagged(name string, data json.RawMessage) (any, bool) {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		return types.Variant{Case: name}, true
+	}
+	var payload specValue
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, false
+	}
+	v, ok := specValueOf(payload)
+	return types.Variant{Case: name, Value: v}, ok
 }
 
 func specEqual(value, expected any) bool {
@@ -115,11 +203,85 @@ func specEqual(value, expected any) bool {
 	case float64:
 		b, ok := expected.(float64)
 		return ok && (math.Float64bits(a) == math.Float64bits(b) || (math.IsNaN(a) && math.IsNaN(b)))
+	case []any:
+		b, ok := expected.([]any)
+		return ok && slices.EqualFunc(a, b, specEqual)
+	case []byte:
+		b, ok := expected.([]any)
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for i, x := range a {
+			if x != b[i] {
+				return false
+			}
+		}
+		return true
+	case types.Record:
+		b, ok := expected.(types.Record)
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for key, x := range a {
+			y, exists := b[key]
+			if !exists || !specEqual(x, y) {
+				return false
+			}
+		}
+		return true
+	case types.Variant:
+		b, ok := expected.(types.Variant)
+		return ok && a.Case == b.Case && specEqual(a.Value, b.Value)
+	case types.Flags:
+		b, ok := expected.(types.Flags)
+		if !ok {
+			return false
+		}
+		left, right := slices.Clone(a), slices.Clone(b)
+		slices.Sort(left)
+		slices.Sort(right)
+		return slices.Equal(left, right)
 	}
 	return reflect.DeepEqual(value, expected)
 }
 
 type specStats struct{ passed, failed, skipped int }
+
+func TestSpecExternalRegistration(t *testing.T) {
+	tools, err := exec.LookPath("wasm-tools")
+	if err != nil {
+		t.Skip("wasm-tools is required to assemble the registration script")
+	}
+	out := t.TempDir()
+	script := filepath.Join(out, "registered.wast")
+	source := `
+(component $provider
+  (core module $m (func (export "number") (result i32) i32.const 42))
+  (core instance $m (instantiate $m))
+  (func (export "number") (result u32) (canon lift (core func $m "number"))))
+(register "test-provider" $provider)
+(component $subscriber
+  (import "test-provider" (instance $provider (export "number" (func (result u32)))))
+  (func (export "read") (alias export $provider "number")))
+(assert_return (invoke $subscriber "read") (u32.const 42))
+`
+	if err := os.WriteFile(script, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(ctx, tools, "json-from-wast", script, "--wasm-dir", out).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands struct{ Commands []specCommand }
+	if err := json.Unmarshal(raw, &commands); err != nil {
+		t.Fatal(err)
+	}
+	if stats := runSpec(t, tools, out, "registered.wast", commands.Commands); stats != (specStats{passed: 1}) {
+		t.Fatalf("registration script: %+v", stats)
+	}
+}
 
 // TestSpecCorpus runs the supported script commands in upstream .wast suites.
 // Set WCRUN_SPEC_STRICT=1 to fail on any reported mismatch.
@@ -171,6 +333,8 @@ func TestSpecCorpus(t *testing.T) {
 
 func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) specStats {
 	var stats specStats
+	linker := host.NewLinker(context.Background())
+	t.Cleanup(func() { _ = linker.Close(context.Background()) })
 	definitions := map[string]string{}
 	instances := map[string]*host.Instance{}
 	var last *host.Instance
@@ -189,11 +353,7 @@ func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) spec
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		i, err := c.Instantiate(ctx, nil)
-		if err == nil {
-			t.Cleanup(func() { _ = i.Close(context.Background()) })
-		}
-		return i, err
+		return linker.Instantiate(ctx, c, nil)
 	}
 	for _, cmd := range commands {
 		switch cmd.Type {
@@ -208,7 +368,18 @@ func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) spec
 				instances[cmd.Name] = last
 			}
 		case "register":
-			// Foreign script instances are outside the runner's execution scope.
+			value := last
+			if cmd.Name != "" {
+				value = instances[cmd.Name]
+			}
+			if value == nil {
+				stats.skip(t, file, cmd.Line, "registration-without-supported-instance", cmd.As)
+				continue
+			}
+			if err := linker.Register(context.Background(), cmd.As, value); err != nil {
+				stats.failed++
+				t.Logf("%s:%d: register %q: %v", file, cmd.Line, cmd.As, err)
+			}
 		case "assert_invalid", "assert_malformed":
 			runValidationCase(t, &stats, tools, dir, file, cmd)
 		case "assert_return", "assert_trap":
@@ -229,9 +400,10 @@ func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) spec
 				ok = ok && supported
 			}
 			if !ok {
-				stats.skipped++
 				if i == nil && activeError != nil {
-					t.Logf("%s:%d: unavailable instance: %v", file, cmd.Line, activeError)
+					stats.skip(t, file, cmd.Line, scriptSkipReason(activeError), activeError.Error())
+				} else {
+					stats.skip(t, file, cmd.Line, "unsupported-script-action-or-value", cmd.Action.Field)
 				}
 				continue
 			}
@@ -247,7 +419,7 @@ func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) spec
 			}
 		default:
 			if strings.HasPrefix(cmd.Type, "assert_") {
-				stats.skipped++
+				stats.skip(t, file, cmd.Line, "unsupported-script-command", cmd.Type)
 			}
 		}
 	}
@@ -257,8 +429,7 @@ func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) spec
 func runValidationCase(t *testing.T, stats *specStats, tool, dir, file string, cmd specCommand) {
 	t.Helper()
 	skip := func(reason string) {
-		stats.skipped++
-		t.Logf("skip[%s] %s:%d: %s", reason, file, cmd.Line, cmd.Text)
+		stats.skip(t, file, cmd.Line, reason, cmd.Text)
 	}
 	if !strings.HasSuffix(cmd.Filename, ".wasm") {
 		skip("text-only-invalid")
@@ -269,7 +440,7 @@ func runValidationCase(t *testing.T, stats *specStats, tool, dir, file string, c
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) >= 8 && raw[6] != 1 {
+	if bytes.HasPrefix(raw, []byte{0, 'a', 's', 'm', 1, 0, 0, 0}) {
 		skip("standalone-core-module")
 		return
 	}
@@ -283,7 +454,7 @@ func runValidationCase(t *testing.T, stats *specStats, tool, dir, file string, c
 		skip(unsupported.Feature)
 		return
 	case cmd.Type == "assert_invalid" && err != nil && strings.Contains(err.Error(), "unsupported"):
-		skip("component-profile")
+		skip(scriptSkipReason(err))
 		return
 	case cmd.Type == "assert_invalid" && err == nil && !coveredValidationRule(cmd.Text):
 		skip("validation-rule-outside-current-implementation")
@@ -299,6 +470,38 @@ func runValidationCase(t *testing.T, stats *specStats, tool, dir, file string, c
 		return
 	}
 	stats.passed++
+}
+
+func (s *specStats) skip(t *testing.T, file string, line int, reason, description string) {
+	s.skipped++
+	t.Logf("skip[%s] %s:%d: %s", reason, file, line, description)
+}
+
+func scriptSkipReason(err error) string {
+	var unsupported *componentbinary.UnsupportedError
+	if errors.As(err, &unsupported) {
+		return unsupported.Feature
+	}
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "unsupported component type 0x63") || strings.Contains(message, "unsupported component type 0x62"):
+		return "map-or-union-type"
+	case strings.Contains(message, "unsupported component type 0x66") || strings.Contains(message, "unsupported component type 0x65") ||
+		strings.Contains(message, "unsupported canonical operation") || strings.Contains(message, "unsupported canonical option"):
+		return "async-canonical-abi"
+	case strings.Contains(message, "0x4 not in (0x00") || strings.Contains(message, "0x5 not in (0x00"):
+		return "memory64"
+	case strings.Contains(message, "at most one memory") || strings.Contains(message, "multiple core memories"):
+		return "multi-memory"
+	case strings.Contains(message, "invalid section id") || strings.Contains(message, "core import kind 4"):
+		return "core-tags"
+	case strings.Contains(message, "missing host function") || strings.Contains(message, "host implementation for import"):
+		return "missing-host-capability"
+	case strings.Contains(message, "unsupported"):
+		return "component-profile"
+	default:
+		return "unavailable-script-instance"
+	}
 }
 
 func coveredValidationRule(expected string) bool {

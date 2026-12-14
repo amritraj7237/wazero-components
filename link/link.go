@@ -34,6 +34,7 @@ type engine struct {
 	next    int
 	budget  int
 	lock    sync.Mutex
+	closed  bool
 }
 
 func (e *engine) name() string {
@@ -78,36 +79,51 @@ func get[T any](s *scope, sort uint16, id uint32) (T, error) {
 	return item, nil
 }
 
-// Instance owns a wazero runtime. Top-level calls share one execution lock.
+// Instance is a running component. Top-level calls share one execution lock.
 type Instance struct {
-	engine  *engine
-	exports exports
-	closed  bool
+	engine      *engine
+	exports     exports
+	closed      bool
+	ownsRuntime bool
 }
 
 type activeKey struct{}
 
 func Instantiate(ctx context.Context, c *b.Component, imports Imports) (*Instance, error) {
-	// The interpreter correctly resolves imported core start functions in
-	// wazero v1.9. These are emitted by the TinyGo component fixup module.
-	config := wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true).WithMemoryLimitPages(4096)
-	e := &engine{runtime: wazero.NewRuntimeWithConfig(ctx, config), imports: imports, budget: 1 << 16}
-	values, err := e.instantiate(ctx, definition{component: c}, nil, 0)
+	e := newEngine(ctx)
+	values, err := e.start(ctx, c, imports, nil)
 	if err != nil {
 		_ = e.runtime.Close(context.WithoutCancel(ctx))
 		return nil, err
 	}
-	e.imports = nil
-	return &Instance{engine: e, exports: values}, nil
+	return &Instance{engine: e, exports: values, ownsRuntime: true}, nil
+}
+
+func newEngine(ctx context.Context) *engine {
+	// The interpreter correctly resolves imported core start functions in
+	// wazero v1.9. These are emitted by the TinyGo component fixup module.
+	config := wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true).WithMemoryLimitPages(4096)
+	return &engine{runtime: wazero.NewRuntimeWithConfig(ctx, config)}
+}
+
+func (e *engine) start(ctx context.Context, c *b.Component, imports Imports, registered map[string]entry) (exports, error) {
+	e.imports, e.budget = imports, 1<<16
+	defer func() { e.imports = nil }()
+	return e.instantiate(ctx, definition{component: c}, registered, 0)
+}
+
+func (e *engine) active(ctx context.Context) bool {
+	active, _ := ctx.Value(activeKey{}).(*Instance)
+	return active != nil && active.engine == e
 }
 
 func (i *Instance) Call(ctx context.Context, name string, args ...any) (any, error) {
-	if ctx.Value(activeKey{}) == i {
+	if i.engine.active(ctx) {
 		return nil, fmt.Errorf("cannot re-enter this instance from a host callback")
 	}
 	i.engine.lock.Lock()
 	defer i.engine.lock.Unlock()
-	if i.closed {
+	if i.closed || i.engine.closed {
 		return nil, fmt.Errorf("component instance is closed")
 	}
 	e := i.exports
@@ -127,12 +143,16 @@ func (i *Instance) Call(ctx context.Context, name string, args ...any) (any, err
 }
 
 func (i *Instance) Close(ctx context.Context) error {
-	if ctx.Value(activeKey{}) == i {
+	if i.engine.active(ctx) {
 		return fmt.Errorf("cannot close an instance from its host callback")
 	}
 	i.engine.lock.Lock()
 	defer i.engine.lock.Unlock()
 	i.closed = true
+	if !i.ownsRuntime {
+		return nil
+	}
+	i.engine.closed = true
 	return i.engine.runtime.Close(ctx)
 }
 
@@ -218,14 +238,14 @@ func (s *scope) apply(ctx context.Context, section b.Section, inputs map[string]
 	case 10:
 		for _, binding := range section.Data.([]b.Binding) {
 			var value any
-			if inputs == nil {
+			item, ok := inputs[binding.Name]
+			if inputs == nil || depth == 0 && !ok {
 				lookup, err := s.hostValue(binding.Name, *binding.Type)
 				if err != nil {
 					return err
 				}
 				value = lookup
 			} else {
-				item, ok := inputs[binding.Name]
 				if !ok || item.sort != binding.Sort {
 					return fmt.Errorf("missing component import %q", binding.Name)
 				}
@@ -262,19 +282,78 @@ func (s *scope) apply(ctx context.Context, section b.Section, inputs map[string]
 }
 
 func (s *scope) checkInput(t b.External, value any) error {
-	if t.Sort != b.Func {
-		return nil
+	switch t.Sort {
+	case b.Func:
+		actual, ok := value.(componentFunc)
+		if !ok {
+			return fmt.Errorf("expected component function")
+		}
+		expected, err := get[*funcType](s, b.Type, t.ID)
+		if err != nil {
+			return err
+		}
+		if !equalFunc(actual.typ, expected) {
+			return fmt.Errorf("component function type mismatch")
+		}
+	case b.InstanceKind:
+		actual, ok := value.(exports)
+		if !ok {
+			return fmt.Errorf("expected component instance")
+		}
+		expected, err := get[shapeType](s, b.Type, t.ID)
+		if err != nil {
+			return err
+		}
+		return s.checkInterface(expected, actual)
+	case b.Type:
+		if t.Bound == 1 {
+			if _, ok := value.(*resourceType); !ok {
+				return fmt.Errorf("resource type required")
+			}
+		} else {
+			expected, err := s.value(b.Type, t.ID)
+			if err != nil {
+				return err
+			}
+			if !equivalentType(expected, value) {
+				return fmt.Errorf("component type mismatch at index %d", t.ID)
+			}
+		}
 	}
-	actual, ok := value.(componentFunc)
-	if !ok {
-		return fmt.Errorf("expected component function")
+	return nil
+}
+
+func (s *scope) checkInterface(expected shapeType, actual exports) error {
+	if expected.node.Kind != 0x42 {
+		return fmt.Errorf("expected an interface type")
 	}
-	expected, err := get[*funcType](s, b.Type, t.ID)
-	if err != nil {
-		return err
-	}
-	if !equalFunc(actual.typ, expected) {
-		return fmt.Errorf("component function type mismatch")
+	local := newScope(s.engine, expected.outer)
+	for _, d := range expected.node.Decls {
+		switch d.Kind {
+		case 0:
+			local.add(b.CoreType, nil)
+		case 1:
+			t, err := local.resolveType(*d.Type)
+			if err != nil {
+				return err
+			}
+			local.add(b.Type, t)
+		case 2:
+			if err := local.applyAlias(d.Alias); err != nil {
+				return err
+			}
+		case 4:
+			member, err := actual.get(d.Name, d.External.Sort)
+			if err != nil {
+				return err
+			}
+			if err := local.checkInput(d.External, member.value); err != nil {
+				return fmt.Errorf("%q: %w", d.Name, err)
+			}
+			if d.External.Sort == b.Type {
+				local.add(b.Type, member.value)
+			}
+		}
 	}
 	return nil
 }

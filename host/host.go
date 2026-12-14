@@ -50,6 +50,25 @@ func (c *Component) Instantiate(ctx context.Context, imports Imports) (*Instance
 	return link.Instantiate(ctx, c.decoded, imports)
 }
 
+// Linker shares a runtime among components and resolves named instance imports.
+type Linker struct{ inner *link.Linker }
+
+func NewLinker(ctx context.Context) *Linker {
+	return &Linker{inner: link.NewLinker(ctx)}
+}
+
+func (l *Linker) Instantiate(ctx context.Context, component *Component, imports Imports) (*Instance, error) {
+	return l.inner.Instantiate(ctx, component.decoded, imports)
+}
+
+func (l *Linker) Register(ctx context.Context, name string, instance *Instance) error {
+	return l.inner.Register(ctx, name, instance)
+}
+
+func (l *Linker) Close(ctx context.Context) error {
+	return l.inner.Close(ctx)
+}
+
 // NewResource creates a host-owned resource for use as a component value.
 func NewResource(value any, drop func(context.Context, any) error) *Resource {
 	return link.NewResource(value, drop)
