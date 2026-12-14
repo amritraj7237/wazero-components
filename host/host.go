@@ -3,6 +3,7 @@ package host
 
 import (
 	"context"
+	"errors"
 
 	"github.com/amritraj7237/wazero-components/binary"
 	"github.com/amritraj7237/wazero-components/link"
@@ -22,9 +23,25 @@ type Resource = link.Resource
 type Instance = link.Instance
 
 func Load(data []byte) (*Component, error) {
+	return LoadWithOptions(data, LoadOptions{})
+}
+
+// LoadOptions controls checks made after decoding the component binary.
+type LoadOptions struct {
+	// SkipValidation avoids static checks for components already validated by the caller.
+	SkipValidation bool
+}
+
+func LoadWithOptions(data []byte, options LoadOptions) (*Component, error) {
 	c, err := binary.Decode(data)
 	if err != nil {
 		return nil, err
+	}
+	if !options.SkipValidation {
+		var unsupported *binary.UnsupportedError
+		if err := binary.Validate(c); err != nil && !errors.As(err, &unsupported) {
+			return nil, err
+		}
 	}
 	return &Component{decoded: c}, nil
 }

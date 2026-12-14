@@ -3,6 +3,7 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	componentbinary "github.com/amritraj7237/wazero-components/binary"
 	"github.com/amritraj7237/wazero-components/host"
 )
 
@@ -25,6 +27,7 @@ type specCommand struct {
 	Filename string
 	Module   string
 	Instance string
+	Text     string
 	Action   struct {
 		Type   string
 		Field  string
@@ -153,7 +156,7 @@ func TestSpecCorpus(t *testing.T) {
 				if err := json.Unmarshal(data, &suite); err != nil {
 					t.Fatal(err)
 				}
-				stats := runSpec(t, out, filepath.Base(file), suite.Commands)
+				stats := runSpec(t, tools, out, filepath.Base(file), suite.Commands)
 				totals.passed += stats.passed
 				totals.failed += stats.failed
 				totals.skipped += stats.skipped
@@ -166,7 +169,7 @@ func TestSpecCorpus(t *testing.T) {
 	}
 }
 
-func runSpec(t *testing.T, dir, file string, commands []specCommand) specStats {
+func runSpec(t *testing.T, tools, dir, file string, commands []specCommand) specStats {
 	var stats specStats
 	definitions := map[string]string{}
 	instances := map[string]*host.Instance{}
@@ -206,53 +209,8 @@ func runSpec(t *testing.T, dir, file string, commands []specCommand) specStats {
 			}
 		case "register":
 			// Foreign script instances are outside the runner's execution scope.
-		case "assert_invalid":
-			if !strings.HasSuffix(cmd.Filename, ".wasm") {
-				stats.skipped++
-				continue
-			}
-			instance, err := open(filepath.Base(cmd.Filename))
-			if instance != nil {
-				stats.skipped++
-				continue
-			}
-			// Count a rejection only when it exercised a validation rule
-			// implemented here, rather than a missing feature or host import.
-			matched := false
-			for _, cause := range []string{
-				"index ", "duplicate or conflicting canonical option",
-				"core signature", "canonical function type requires",
-				"type annotation has the wrong sort", "component function type mismatch",
-			} {
-				if err != nil && strings.Contains(err.Error(), cause) {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				stats.passed++
-			} else {
-				stats.skipped++
-			}
-		case "assert_malformed":
-			if !strings.HasSuffix(cmd.Filename, ".wasm") {
-				stats.skipped++
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(dir, filepath.Base(cmd.Filename)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(raw) >= 8 && raw[6] != 1 {
-				stats.skipped++
-				continue
-			}
-			if _, err := host.Load(raw); err == nil {
-				stats.failed++
-				t.Logf("%s:%d: decoder accepted a malformed component", file, cmd.Line)
-			} else {
-				stats.passed++
-			}
+		case "assert_invalid", "assert_malformed":
+			runValidationCase(t, &stats, tools, dir, file, cmd)
 		case "assert_return", "assert_trap":
 			i := last
 			if cmd.Action.Module != "" {
@@ -294,4 +252,60 @@ func runSpec(t *testing.T, dir, file string, commands []specCommand) specStats {
 		}
 	}
 	return stats
+}
+
+func runValidationCase(t *testing.T, stats *specStats, tool, dir, file string, cmd specCommand) {
+	t.Helper()
+	skip := func(reason string) {
+		stats.skipped++
+		t.Logf("skip[%s] %s:%d: %s", reason, file, cmd.Line, cmd.Text)
+	}
+	if !strings.HasSuffix(cmd.Filename, ".wasm") {
+		skip("text-only-invalid")
+		return
+	}
+	path := filepath.Join(dir, filepath.Base(cmd.Filename))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 8 && raw[6] != 1 {
+		skip("standalone-core-module")
+		return
+	}
+	component, err := componentbinary.Decode(raw)
+	if cmd.Type == "assert_invalid" && err == nil {
+		err = componentbinary.Validate(component)
+	}
+	var unsupported *componentbinary.UnsupportedError
+	switch {
+	case errors.As(err, &unsupported):
+		skip(unsupported.Feature)
+		return
+	case cmd.Type == "assert_invalid" && err != nil && strings.Contains(err.Error(), "unsupported"):
+		skip("component-profile")
+		return
+	case cmd.Type == "assert_invalid" && err == nil && !coveredValidationRule(cmd.Text):
+		skip("validation-rule-outside-current-implementation")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, refErr := exec.CommandContext(ctx, tool, "validate", path).CombinedOutput()
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(refErr, &exit) || err == nil {
+		stats.failed++
+		t.Logf("%s:%d: %s (%q): local=%v, wasm-tools=%v (%s)", file, cmd.Line, cmd.Type, cmd.Text, err, refErr, out)
+		return
+	}
+	stats.passed++
+}
+
+func coveredValidationRule(expected string) bool {
+	for _, text := range []string{"is not in kebab case", "duplicate canonical option", "unknown core func", "unknown core memory", "unknown function", "unknown instance", "unknown component", "unknown type: type index out of bounds"} {
+		if strings.Contains(expected, text) {
+			return true
+		}
+	}
+	return false
 }

@@ -164,7 +164,11 @@ func coreValue(r *Reader) byte {
 }
 
 func coreExtern(r *Reader) {
-	switch r.Byte() {
+	coreExternKind(r, r.Byte())
+}
+
+func coreExternKind(r *Reader, code byte) {
+	switch code {
 	case 0:
 		r.U32()
 	case 1:

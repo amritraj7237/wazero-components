@@ -81,9 +81,11 @@ retain or transfer them into an owned parameter.
 The supported profile uses one 32-bit memory per core module. Async operations,
 streams and futures in the component ABI, multi-memory, memory64, proposals
 such as map types, and arbitrary WASI interfaces are outside this profile.
-Component instantiation enforces supported signatures and indices. Full static
-spec validation is a separate concern. Use `wasm-tools validate` as part of
-fixture preparation. Instance calls serialize guest execution. Use the
+`host.Load` checks supported static rules for type and index spaces, names,
+canonical options, and resource types before instantiation. Trusted callers
+can use `host.LoadWithOptions(data, host.LoadOptions{SkipValidation: true})`.
+Use `wasm-tools validate` to check the wider specification during fixture
+preparation. Instance calls serialize guest execution. Use the
 provided context in host callbacks and set deadlines for untrusted workloads.
 
 ## Build and test

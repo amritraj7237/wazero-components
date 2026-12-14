@@ -220,6 +220,20 @@ func TestTinyGoGuest(t *testing.T) {
 	}
 }
 
+func TestLoadValidationOptions(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "testdata", "add.wasm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := bytes.ReplaceAll(raw, []byte("add"), []byte("Add"))
+	if _, err := host.Load(bad); err == nil || !strings.Contains(err.Error(), "kebab-case") {
+		t.Fatalf("default loader accepted an invalid export name: %v", err)
+	}
+	if _, err := host.LoadWithOptions(bad, host.LoadOptions{SkipValidation: true}); err != nil {
+		t.Fatalf("opt-out did not skip static validation: %v", err)
+	}
+}
+
 func TestWasmtimeDifferential(t *testing.T) {
 	wasmtime, err := exec.LookPath("wasmtime")
 	if err != nil {

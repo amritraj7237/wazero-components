@@ -7,14 +7,15 @@ was pinned at `fcdecfa312c904f46546ab9bc68a686a5c4157f9`.
 
 | Upstream directory | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
-| binary | 80 | 0 | 16 |
+| binary | 93 | 0 | 3 |
 | values | 51 | 0 | 84 |
 | resources | 17 | 0 | 0 |
-| linking | 182 | 0 | 25 |
-| validation | 55 | 0 | 375 |
-| **Total** | **385** | **0** | **500** |
+| linking | 183 | 0 | 24 |
+| validation | 255 | 0 | 175 |
+| **Total** | **599** | **0** | **286** |
 
-The runner executes supported script commands and reports skips for
+Each malformed or invalid case counted as a pass was also rejected by
+`wasm-tools validate`. The runner reports skips for
 unsupported proposals, complex script values, external registration,
 and invalid cases it cannot classify. These totals describe the exercised
 subset of the upstream corpus.
