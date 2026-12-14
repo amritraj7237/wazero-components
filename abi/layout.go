@@ -1,4 +1,3 @@
-// Package abi implements the synchronous, memory32 WebAssembly Canonical ABI.
 package abi
 
 import (

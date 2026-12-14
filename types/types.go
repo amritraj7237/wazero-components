@@ -1,4 +1,3 @@
-// Package types defines WebAssembly Component Model value types and their Go values.
 package types
 
 // Kind is the binary tag of a component value type.

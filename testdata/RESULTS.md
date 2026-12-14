@@ -35,6 +35,8 @@ skipped assertion.
 The layout fixtures contain 194 shapes. To regenerate them, get
 `design/mvp/CanonicalABI.md` from the pinned revision and run
 `python scripts/layout_reference.py PATH_TO_CanonicalABI.md testdata/layout-reference.json`.
+The Wasmtime differential suite passed all six result and trap comparisons.
+The five WIT worlds matched their checked-in Go wrappers and compiled.
 The TinyGo fixture was compiled with TinyGo 0.45.0 from
 `examples/tinygo` and is tested by calling the real host import. The
 WASI fixtures print `Hello from WASI!` and pass environment variables
@@ -46,21 +48,23 @@ mount that rejects writes and paths outside the mount.
 
 ## Benchmarks
 
-One run on Windows amd64 with an AMD Ryzen 7 7435HS and `-benchtime 150ms`.
-The component and core results use the wazero interpreter.
+The refresh used Windows amd64 on an AMD Ryzen 7 7435HS. The table gives
+the median of three samples with `-benchtime 300ms`. The component and
+core results use the wazero interpreter.
 
 | Workload | Go component call | Core wazero call |
 | --- | ---: | ---: |
-| Add two u32 values | 1.01 µs | 81 ns |
-| Greet with a 1 KiB string | 3.68 µs | 486 ns |
-| Round-trip 10,000 records | 4.19 ms | 101 ns |
+| Add two u32 values | 2.25 µs | 163.9 ns |
+| Greet with a 1 KiB string | 8.58 µs | 860.5 ns |
+| Round-trip 10,000 records | 4.89 ms | 200.6 ns |
 
 The component calls include type conversion and memory copying. Core calls
 begin with pre-encoded data in guest memory and return the raw core values.
-Wasmtime CLI took about 36.2 ms per `add` invocation, including process
+The Wasmtime CLI median was 50.34 ms per `add` invocation, including process
 startup, compilation with caching disabled, instantiation and one call.
 
-Run `go test ./host -run '^$' -bench . -benchtime 150ms` to repeat the timing.
+Run `go test ./host -run '^$' -bench . -benchmem -benchtime 300ms -count 3`
+to repeat the timing.
 
 ### Profiled 10,000-record round trip
 

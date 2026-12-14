@@ -1,4 +1,3 @@
-// Package binary decodes the synchronous, memory32 WebAssembly component format.
 package binary
 
 import (

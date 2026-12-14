@@ -1,4 +1,3 @@
-// Package link instantiates decoded components on top of wazero.
 package link
 
 import (

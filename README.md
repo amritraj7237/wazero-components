@@ -67,7 +67,9 @@ func greetBob(data []byte) (string, error) {
 | --- | --- |
 | Values | Booleans, signed and unsigned integers, floats, Unicode chars, strings, lists, records, tuples, variants, enums, options, results and flags |
 | Canonical ABI | Synchronous memory32, UTF-8, UTF-16, compact Latin-1/UTF-16, flat and indirect calls, realloc and post-return |
-| Linking | Multiple core instances, nested components, core and component aliases, and host functions and interfaces |
+| Linking | Multiple core instances, nested components, core and component aliases, named instance registration, and host functions and interfaces |
+| Static validation | Supported type and index rules, external names, canonical signatures and options, and resource constraints |
+| Typed host bindings | Go clients, import registration helpers, typed value wrappers, and closable resource handles from WIT |
 | Resources | Owned and borrowed handles, nominal type checks, guest resource creation, representation access, drop and destructors |
 | WASI Preview 2 | Command entry point, args and environment, stdout and stderr, clocks and timer polling, random bytes and integers, and read-only filesystem preopens |
 
@@ -132,8 +134,10 @@ reference. It also runs randomized value round trips, Wasmtime value and trap
 comparisons, decoder fuzzing and integration tests for linking, resources,
 TinyGo, and WASI.
 
-Set `WCRUN_SPEC_TEST` to the absolute path of the upstream
-[Component Model test directory](https://github.com/WebAssembly/component-model/tree/main/test)
+The reference run used Go 1.27.4, wazero 1.9.0, wasm-tools 1.264.0,
+Wasmtime 48.0.11 and TinyGo 0.45.0. Set `WCRUN_SPEC_TEST` to the absolute
+path of the upstream test directory at
+[`fcdecfa312c904f46546ab9bc68a686a5c4157f9`](https://github.com/WebAssembly/component-model/tree/fcdecfa312c904f46546ab9bc68a686a5c4157f9/test)
 and run `go test -v ./host -run TestSpecCorpus`. The report lists pass, fail,
 and skip counts by directory. Set `WCRUN_SPEC_STRICT=1` to make mismatches
 fail the command. The checked-in CI matrix runs on Windows, Linux and macOS.

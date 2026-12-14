@@ -1,4 +1,3 @@
-// Package host is the public API for loading and calling Wasm components.
 package host
 
 import (

@@ -1,4 +1,3 @@
-// Package witgen emits typed Go clients and import registrars for WIT worlds.
 package witgen
 
 import (
